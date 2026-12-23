@@ -1,0 +1,21 @@
+{
+  "geode": "6.0.0",
+  "gd": { "android": "2.2091", "win": "2.2091" },
+  "version": "v1.0.0",
+  "id": "adrixnj12.spam_buffer",
+  "name": "Spam Buffer",
+  "developer": "adrixnj12",
+  "description": "Spam preciso al mantener pulsado, con botón movible.",
+  "settings": {
+    "enabled": { "type": "bool", "name": "Spam activado", "default": false },
+    "cps": { "type": "float", "name": "Clics por segundo", "default": 15.0, "min": 1.0, "max": 120.0 },
+    "duty": { "type": "int", "name": "% del ciclo pulsado", "default": 50, "min": 10, "max": 90 },
+    "tps": { "type": "int", "name": "TPS del juego", "description": "Déjalo en 240 salvo que uses TPS bypass.", "default": 240, "min": 60, "max": 1000 },
+    "player1": { "type": "bool", "name": "Spam jugador 1", "default": true },
+    "player2": { "type": "bool", "name": "Spam jugador 2", "default": true },
+    "show-button": { "type": "bool", "name": "Mostrar botón", "default": true },
+    "lock-button": { "type": "bool", "name": "Bloquear posición", "default": false },
+    "button-scale": { "type": "float", "name": "Tamaño del botón", "default": 1.0, "min": 0.5, "max": 2.0 },
+    "button-opacity": { "type": "int", "name": "Opacidad del botón", "default": 180, "min": 40, "max": 255 }
+  }
+}
