@@ -1,17 +1,24 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 
 using namespace geode::prelude;
 
 namespace {
     struct Spam {
-        bool held = false;   // el dedo está pulsando
-        bool down = false;   // lo que el juego cree
-        int64_t pos = 0;     // posición en el ciclo (enteros: sin deriva)
+        bool held = false;      // tu dedo
+        bool down = false;      // lo que recibe el juego
+        bool active = false;    // emparejando tu spam
+        int clicks = 0;
+        int64_t lastPress = -100000;
+        double period = 0.0;    // ticks entre tus toques (media)
+        int64_t half = 1;       // ticks pulsado = ticks soltado
+        int64_t left = 0;
     };
     Spam s_spam[2];
+    int64_t s_tick = 0;
     bool s_injecting = false;
 
     bool isOn(int p) {
@@ -20,174 +27,94 @@ namespace {
             && mod->getSettingValue<bool>(p == 0 ? "player1" : "player2");
     }
 
+    int64_t windowTicks() {
+        auto mod = Mod::get();
+        return mod->getSettingValue<int64_t>("window") * mod->getSettingValue<int64_t>("tps") / 1000;
+    }
+
+    int64_t halfOf(double period) {
+        return std::max<int64_t>(1, static_cast<int64_t>(period / 2.0 + 0.5));
+    }
+
+    void inject(GJBaseGameLayer* game, bool down, int p) {
+        s_spam[p].down = down;
+        s_injecting = true;
+        game->handleButton(down, 1, p == 0);
+        s_injecting = false;
+    }
+
     void clearSpam() {
         for (auto& s : s_spam) s = Spam{};
     }
 }
 
 class $modify(SpamGame, GJBaseGameLayer) {
-    void inject(bool down, int p) {
-        s_spam[p].down = down;
-        s_injecting = true;
-        GJBaseGameLayer::handleButton(down, 1, p == 0);
-        s_injecting = false;
-    }
-
     void handleButton(bool down, int button, bool isPlayer1) {
-        // solo el salto, y solo dentro de un nivel (no en el editor)
-        if (s_injecting || button != 1 || !PlayLayer::get()) {
+        int p = isPlayer1 ? 0 : 1;
+        if (s_injecting || button != 1 || !PlayLayer::get() || !isOn(p)) {
             return GJBaseGameLayer::handleButton(down, button, isPlayer1);
         }
-        auto& s = s_spam[isPlayer1 ? 0 : 1];
+        auto& s = s_spam[p];
         s.held = down;
+
+        if (down) {
+            int64_t gap = s_tick - s.lastPress;
+            if (gap <= windowTicks()) {
+                s.clicks++;
+                s.period = s.period == 0.0 ? gap : s.period * 0.6 + gap * 0.4;
+            } else {
+                s.clicks = 1;
+                s.period = 0.0;
+            }
+            s.lastPress = s_tick;
+
+            if (!s.active && s.clicks >= Mod::get()->getSettingValue<int64_t>("min-clicks")) {
+                s.active = true;
+                s.half = halfOf(s.period);
+                s.left = s.half;
+                if (!s.down) {
+                    s.down = true;
+                    GJBaseGameLayer::handleButton(true, button, isPlayer1);
+                }
+                return;
+            }
+        }
+
+        if (s.active) return; // el mod marca el ritmo
         s.down = down;
-        s.pos = 0;
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         if (!isHalfTick && PlayLayer::get()) {
-            auto mod = Mod::get();
-            int64_t cycle = mod->getSettingValue<int64_t>("tps") * 10;
-            int64_t step = static_cast<int64_t>(mod->getSettingValue<double>("cps") * 10.0 + 0.5);
-            step = std::min(step, cycle / 2); // un clic necesita 2 ticks
-            int64_t duty = mod->getSettingValue<int64_t>("duty");
-
+            s_tick++;
             for (int p = 0; p < 2; p++) {
                 auto& s = s_spam[p];
-                if (!s.held) continue;
-                bool want = true; // si se desactiva, vuelve a "mantenido"
-                if (isOn(p)) {
-                    s.pos = (s.pos + step) % cycle;
-                    want = s.pos * 100 < cycle * duty;
+                if (!s.active) continue;
+
+                if (!isOn(p) || s_tick - s.lastPress > windowTicks()) {
+                    // dejaste de hacer spam: vuelve a mandar tu dedo
+                    s.active = false;
+                    s.clicks = 0;
+                    if (s.down != s.held) inject(this, s.held, p);
+                    continue;
                 }
-                if (want != s.down) this->inject(want, p);
+                if (--s.left <= 0) {
+                    bool next = !s.down;
+                    if (next) s.half = halfOf(s.period); // solo al empezar ciclo
+                    s.left = s.half;
+                    inject(this, next, p);
+                }
             }
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
     }
 };
 
-class SpamButton : public CCLayer {
-protected:
-    CCNode* m_root = nullptr;
-    CCScale9Sprite* m_bg = nullptr;
-    CCLabelBMFont* m_label = nullptr;
-    CCPoint m_start;
-    CCPoint m_origin;
-    bool m_dragged = false;
-    bool m_held = false;
-
-    bool init() override {
-        if (!CCLayer::init()) return false;
-
-        m_root = CCNode::create();
-        m_bg = CCScale9Sprite::create("square02b_001.png");
-        m_bg->setContentSize({ 70.f, 30.f });
-        m_root->addChild(m_bg);
-        m_label = CCLabelBMFont::create("", "bigFont.fnt");
-        m_root->addChild(m_label);
-        this->addChild(m_root);
-
-        auto win = CCDirector::get()->getWinSize();
-        auto mod = Mod::get();
-        m_root->setPosition({
-            std::clamp(mod->getSavedValue<float>("x", 50.f), 0.f, win.width),
-            std::clamp(mod->getSavedValue<float>("y", win.height - 50.f), 0.f, win.height)
-        });
-
-        this->setTouchEnabled(true);
-        this->scheduleUpdate();
-        this->update(0.f);
-        return true;
-    }
-
-    void registerWithTouchDispatcher() override {
-        CCTouchDispatcher::get()->addTargetedDelegate(this, -500, true);
-    }
-
-    void update(float) override {
-        auto mod = Mod::get();
-        bool on = mod->getSettingValue<bool>("enabled");
-        auto opacity = static_cast<GLubyte>(mod->getSettingValue<int64_t>("button-opacity"));
-
-        m_root->setVisible(mod->getSettingValue<bool>("show-button"));
-        m_root->setScale(static_cast<float>(mod->getSettingValue<double>("button-scale")));
-        m_bg->setColor(on ? ccColor3B{ 30, 170, 60 } : ccColor3B{ 170, 40, 40 });
-        m_bg->setOpacity(opacity);
-        m_label->setString(on ? "SPAM ON" : "SPAM OFF");
-        m_label->setScale(0.35f);
-        m_label->setOpacity(opacity);
-    }
-
-    void onHold(float) {
-        m_held = true;
-        if (m_dragged) return;
-        if (auto play = PlayLayer::get()) {
-            play->pauseGame(false);
-            openSettingsPopup(Mod::get());
-        }
-    }
-
-    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
-        auto play = PlayLayer::get();
-        if (!play || play->m_isPaused || !m_root->isVisible()) return false;
-
-        auto p = this->convertTouchToNodeSpace(touch);
-        float scale = m_root->getScale();
-        auto pos = m_root->getPosition();
-        if (std::abs(p.x - pos.x) > 35.f * scale || std::abs(p.y - pos.y) > 15.f * scale) return false;
-
-        m_start = p;
-        m_origin = pos;
-        m_dragged = false;
-        m_held = false;
-        this->scheduleOnce(schedule_selector(SpamButton::onHold), 0.6f);
-        return true;
-    }
-
-    void ccTouchMoved(CCTouch* touch, CCEvent*) override {
-        if (Mod::get()->getSettingValue<bool>("lock-button")) return;
-        auto delta = this->convertTouchToNodeSpace(touch) - m_start;
-        if (!m_dragged && delta.getLength() < 6.f) return;
-        m_dragged = true;
-        this->unschedule(schedule_selector(SpamButton::onHold));
-        m_root->setPosition(m_origin + delta);
-    }
-
-    void ccTouchEnded(CCTouch*, CCEvent*) override {
-        this->unschedule(schedule_selector(SpamButton::onHold));
-        auto mod = Mod::get();
-        if (m_dragged) {
-            mod->setSavedValue<float>("x", m_root->getPositionX());
-            mod->setSavedValue<float>("y", m_root->getPositionY());
-        } else if (!m_held) {
-            mod->setSettingValue<bool>("enabled", !mod->getSettingValue<bool>("enabled"));
-        }
-    }
-
-    void ccTouchCancelled(CCTouch*, CCEvent*) override {
-        this->unschedule(schedule_selector(SpamButton::onHold));
-    }
-
-public:
-    static SpamButton* create() {
-        auto ret = new SpamButton();
-        if (ret->init()) {
-            ret->autorelease();
-            return ret;
-        }
-        delete ret;
-        return nullptr;
-    }
-};
-
 class $modify(PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         clearSpam();
-        if (!PlayLayer::init(level, dontCreateObjects)) return false;
-        if (m_uiLayer) m_uiLayer->addChild(SpamButton::create(), 1000);
-        return true;
+        return PlayLayer::init(level, dontCreateObjects);
     }
 
     void resetLevel() {
@@ -196,6 +123,9 @@ class $modify(PlayLayer) {
     }
 
     void pauseGame(bool unfocused) {
+        for (int p = 0; p < 2; p++) {
+            if (s_spam[p].active && s_spam[p].down) inject(this, false, p);
+        }
         clearSpam();
         PlayLayer::pauseGame(unfocused);
     }
@@ -203,5 +133,45 @@ class $modify(PlayLayer) {
     void onQuit() {
         clearSpam();
         PlayLayer::onQuit();
+    }
+};
+
+class $modify(SpamPause, PauseLayer) {
+    static const char* spamText() {
+        return Mod::get()->getSettingValue<bool>("enabled") ? "Spam ON" : "Spam OFF";
+    }
+
+    void customSetup() {
+        PauseLayer::customSetup();
+
+        auto menu = CCMenu::create();
+        auto win = CCDirector::get()->getWinSize();
+        menu->setPosition({ 55.f, win.height - 30.f });
+
+        auto toggle = CCMenuItemSpriteExtra::create(
+            ButtonSprite::create(spamText()), this, menu_selector(SpamPause::onSpam));
+        toggle->setScale(0.6f);
+        toggle->m_baseScale = 0.6f;
+        menu->addChild(toggle);
+
+        auto settings = CCMenuItemSpriteExtra::create(
+            ButtonSprite::create("Ajustes"), this, menu_selector(SpamPause::onSpamSettings));
+        settings->setScale(0.5f);
+        settings->m_baseScale = 0.5f;
+        settings->setPosition({ 0.f, -28.f });
+        menu->addChild(settings);
+
+        this->addChild(menu, 100);
+    }
+
+    void onSpam(CCObject* sender) {
+        auto mod = Mod::get();
+        mod->setSettingValue<bool>("enabled", !mod->getSettingValue<bool>("enabled"));
+        auto item = static_cast<CCMenuItemSpriteExtra*>(sender);
+        static_cast<ButtonSprite*>(item->getNormalImage())->setString(spamText());
+    }
+
+    void onSpamSettings(CCObject*) {
+        openSettingsPopup(Mod::get());
     }
 };
