@@ -183,9 +183,9 @@ public:
 };
 
 class $modify(PlayLayer) {
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
         clearSpam();
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+        if (!PlayLayer::init(level, dontCreateObjects)) return false;
         if (m_uiLayer) m_uiLayer->addChild(SpamButton::create(), 1000);
         return true;
     }
